@@ -9,6 +9,7 @@ import cookieParser from 'cookie-parser';
 import morgan from 'morgan';
 import { config } from 'dotenv';
 import { AuthenticationError } from 'apollo-server-express';
+import jwt from 'jsonwebtoken';
 
 // Import GraphQL schema and resolvers
 import typeDefs from './graphql/typeDefs.js';
@@ -18,11 +19,10 @@ import resolvers from './graphql/resolvers/index.js';
 import { authRoutes } from './routes/auth.routes.js';
 
 // Import database connection
-import { dbConnect } from './config/database.js';
+import { dbConnect, query } from './config/database.js';
 
 // Import logger
-
-import { logger } from './utils/logger.js';
+import { logger, logSystemEvent } from './utils/logger.js';
 // Load environment variables
 config();
 
@@ -50,6 +50,14 @@ import { authenticate } from './middleware/auth.middleware.js';
 const apolloServer = new ApolloServer({
   typeDefs,
   resolvers,
+  formatError: (err) => {
+    // Sanitize and audit critical errors
+    logSystemEvent('error', 'UNHANDLED_ERROR', {
+      action: 'UNHANDLED_ERROR',
+      details: { message: err.message, path: err.path, locations: err.locations }
+    });
+    return err;
+  },
   context: async ({ req, res }) => {
     // Define public operations that don't require authentication
     const publicOperations = [
@@ -101,11 +109,53 @@ async function startServer() {
     await apolloServer.start();
     apolloServer.applyMiddleware({ app, path: '/graphql' });
 
-    // Set up WebSocket server
+    // Set up WebSocket server with authentication context
     useServer(
       {
         schema: apolloServer.schema,
-        context: (ctx) => ctx
+        context: async (ctx, msg, args) => {
+          // For subscriptions, we need to authenticate the user
+          if (ctx.connectionParams && ctx.connectionParams.authorization) {
+            try {
+              const token = ctx.connectionParams.authorization.replace('Bearer ', '');
+              const decoded = jwt.verify(token, process.env.ACCESS_TOKEN_SECRET);
+              
+              // Get user from database
+              const userResult = await query(
+                'SELECT * FROM users WHERE id = $1',
+                [decoded.userId]
+              );
+
+              if (userResult.rows.length > 0) {
+                const user = userResult.rows[0];
+                
+                // Check if user is banned
+                if (user.status === 'BANNED') {
+                  throw new Error('Account banned');
+                }
+
+                return {
+                  req: {
+                    user: {
+                      id: user.id,
+                      email: user.email,
+                      role: user.role,
+                      status: user.status
+                    }
+                  }
+                };
+              }
+            } catch (error) {
+              logSystemEvent('warn', 'WebSocket authentication failed', {
+                action: 'WEBSOCKET_AUTH_ERROR',
+                details: { error: error.message }
+              });
+              throw new Error('Authentication failed');
+            }
+          }
+          
+          throw new Error('Authentication required for subscriptions');
+        }
       },
       wsServer
     );
@@ -116,10 +166,24 @@ async function startServer() {
       logger.info(`🚀 GraphQL endpoint at http://localhost:${PORT}${apolloServer.graphqlPath}`);
     });
   } catch (error) {
-    logger.error('Failed to connect to database',error);
+    logSystemEvent('error', 'Failed to connect to database', {
+      action: 'DATABASE_CONNECTION_ERROR',
+      details: { error: error.message, stack: error.stack }
+    });
     // logger.error('Failed to start server:', error);
     process.exit(1);
   }
 }
+
+// Global Express error handler (last middleware)
+app.use((err, req, res, next) => {
+  logSystemEvent('error', 'Express unhandled error', {
+    action: 'UNHANDLED_ERROR',
+    details: { message: err?.message, stack: err?.stack, path: req?.path },
+    userId: req?.user?.id,
+    ipAddress: req?.ip
+  });
+  res.status(500).json({ message: 'Internal server error' });
+});
 
 startServer();
