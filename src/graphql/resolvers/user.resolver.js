@@ -1,6 +1,6 @@
 import bcrypt from 'bcrypt';
 import { query } from '../../config/database.js';
-import { logger } from '../../utils/logger.js';
+import { logger, logUserActivity, logSystemEvent } from '../../utils/logger.js';
 import { AuthenticationError, ForbiddenError, UserInputError } from 'apollo-server-express';
 
 export const userResolvers = {
@@ -142,10 +142,10 @@ export const userResolvers = {
       const user = result.rows[0];
 
       // Log user creation
-      logger.info('New user registered', {
+      logUserActivity('info', 'New user registered', {
         userId: user.id,
-        email: user.email,
-        category: 'USER_MANAGEMENT'
+        action: 'USER_REGISTERED',
+        details: { email: user.email, firstName: user.first_name, lastName: user.last_name }
       });
 
       return {
@@ -192,10 +192,10 @@ export const userResolvers = {
       );
 
       // Log password reset request
-      logger.info('Password reset requested', {
+      logUserActivity('info', 'Password reset requested', {
         userId,
-        email,
-        category: 'USER_MANAGEMENT'
+        action: 'PASSWORD_RESET_REQUESTED',
+        details: { email }
       });
 
       // In a real application, send email with reset link
@@ -248,9 +248,10 @@ export const userResolvers = {
       );
 
       // Log password update
-      logger.info('User updated password', {
+      logUserActivity('info', 'User updated password', {
         userId: req.user.id,
-        category: 'USER_MANAGEMENT'
+        action: 'PASSWORD_UPDATED',
+        details: {}
       });
 
       return true;
@@ -295,12 +296,12 @@ export const userResolvers = {
         [userId]
       );
 
-      // Log security event
-      logger.warn('User banned', {
-        adminId: req.user.id,
-        userId,
-        userEmail: user.email,
-        category: 'SECURITY'
+      // Log security event (admin action)
+      logSystemEvent('warn', 'User banned', {
+        userId: req.user.id,
+        action: 'USER_BANNED',
+        auditLevel: 'security',
+        details: { targetUserId: userId, targetUserEmail: user.email }
       });
 
       return {
@@ -341,12 +342,12 @@ export const userResolvers = {
         ['ACTIVE', userId]
       );
 
-      // Log security event
-      logger.info('User unbanned', {
-        adminId: req.user.id,
-        userId,
-        userEmail: user.email,
-        category: 'SECURITY'
+      // Log security event (admin action)
+      logSystemEvent('info', 'User unbanned', {
+        userId: req.user.id,
+        action: 'USER_UNBANNED',
+        auditLevel: 'security',
+        details: { targetUserId: userId, targetUserEmail: user.email }
       });
 
       return {
@@ -398,12 +399,12 @@ export const userResolvers = {
         [userId]
       );
 
-      // Log security event
-      logger.warn('Admin reset user password', {
-        adminId: req.user.id,
-        userId,
-        userEmail: user.email,
-        category: 'SECURITY'
+      // Log security event (admin action)
+      logSystemEvent('warn', 'Admin reset user password', {
+        userId: req.user.id,
+        action: 'ADMIN_RESET_PASSWORD',
+        auditLevel: 'security',
+        details: { targetUserId: userId, targetUserEmail: user.email }
       });
 
       return true;

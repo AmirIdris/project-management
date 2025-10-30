@@ -15,6 +15,18 @@ const typeDefs = gql`
     BANNED
   }
 
+  enum WorkspaceRole {
+    OWNER
+    MEMBER
+    VIEWER
+  }
+
+  enum ProjectRole {
+    PROJECT_LEAD
+    CONTRIBUTOR
+    PROJECT_VIEWER
+  }
+
   enum TaskStatus {
     TODO
     IN_PROGRESS
@@ -27,6 +39,11 @@ const typeDefs = gql`
     MEDIUM
     HIGH
     URGENT
+  }
+
+  enum NotificationStatus {
+    DELIVERED
+    SEEN
   }
 
   enum LogCategory {
@@ -66,25 +83,47 @@ const typeDefs = gql`
     accessToken: String!
   }
 
+  # Workspace types
+  type Workspace {
+    id: ID!
+    name: String!
+    description: String
+    members: [WorkspaceMember!]!
+    projects: [Project!]!
+    createdAt: Date!
+    updatedAt: Date
+  }
+
+  type WorkspaceMember {
+    id: ID!
+    workspaceId: ID!
+    userId: ID!
+    user: User!
+    role: WorkspaceRole!
+    joinedAt: Date!
+  }
+
   # Project types
   type Project {
     id: ID!
     name: String!
     description: String
+    workspaceId: ID!
+    workspace: Workspace
     ownerId: ID!
     owner: User!
-    members: [ProjectMember!]!
+    members: [ProjectMembership!]!
     boards: [Board!]!
     createdAt: Date!
     updatedAt: Date
   }
 
-  type ProjectMember {
+  type ProjectMembership {
     id: ID!
     projectId: ID!
     userId: ID!
     user: User!
-    role: String!
+    role: ProjectRole!
     joinedAt: Date!
   }
 
@@ -115,8 +154,7 @@ const typeDefs = gql`
     columnId: ID!
     title: String!
     description: String
-    assigneeId: ID
-    assignee: User
+    assignees: [User!]!
     reporterId: ID!
     reporter: User!
     priority: TaskPriority!
@@ -148,6 +186,18 @@ const typeDefs = gql`
     fileUrl: String!
     fileSize: Int!
     mimeType: String!
+    createdAt: Date!
+  }
+
+  # Notification type
+  type Notification {
+    id: ID!
+    title: String!
+    body: String!
+    recipientId: ID!
+    recipient: User!
+    status: NotificationStatus!
+    relatedEntityId: ID
     createdAt: Date!
   }
 
@@ -183,7 +233,31 @@ const typeDefs = gql`
     newPassword: String!
   }
 
+  input CreateWorkspaceInput {
+    name: String!
+    description: String
+  }
+
+  input UpdateWorkspaceInput {
+    id: ID!
+    name: String
+    description: String
+  }
+
+  input AddWorkspaceMemberInput {
+    workspaceId: ID!
+    userId: ID!
+    role: WorkspaceRole!
+  }
+
+  input UpdateWorkspaceMemberRoleInput {
+    workspaceId: ID!
+    userId: ID!
+    role: WorkspaceRole!
+  }
+
   input CreateProjectInput {
+    workspaceId: ID!
     name: String!
     description: String
   }
@@ -197,7 +271,13 @@ const typeDefs = gql`
   input AddProjectMemberInput {
     projectId: ID!
     userId: ID!
-    role: String!
+    role: ProjectRole!
+  }
+
+  input UpdateProjectMemberRoleInput {
+    projectId: ID!
+    userId: ID!
+    role: ProjectRole!
   }
 
   input CreateBoardInput {
@@ -216,7 +296,7 @@ const typeDefs = gql`
     columnId: ID!
     title: String!
     description: String
-    assigneeId: ID
+    assigneeIds: [ID!]
     priority: TaskPriority!
     dueDate: Date
     position: Int!
@@ -226,7 +306,7 @@ const typeDefs = gql`
     id: ID!
     title: String
     description: String
-    assigneeId: ID
+    assigneeIds: [ID!]
     priority: TaskPriority
     status: TaskStatus
     dueDate: Date
@@ -239,6 +319,10 @@ const typeDefs = gql`
     content: String!
   }
 
+  input MarkNotificationAsSeenInput {
+    notificationId: ID!
+  }
+
   # Queries
   type Query {
     # User queries
@@ -247,10 +331,15 @@ const typeDefs = gql`
     users: [User!]!
     userDevices: [UserDevice!]!
     
+    # Workspace queries
+    workspace(id: ID!): Workspace
+    workspaces: [Workspace!]!
+    getAllWorkspaces: [Workspace!]!
+    
     # Project queries
     project(id: ID!): Project
     projects: [Project!]!
-    projectsByUser(userId: ID!): [Project!]!
+    projectsByWorkspace(workspaceId: ID!): [Project!]!
     
     # Board queries
     board(id: ID!): Board
@@ -260,6 +349,9 @@ const typeDefs = gql`
     task(id: ID!): Task
     tasksByColumn(columnId: ID!): [Task!]!
     tasksByAssignee(assigneeId: ID!): [Task!]!
+    
+    # Notification queries
+    notifications: [Notification!]!
     
     # Log queries (admin only)
     logs(category: LogCategory, level: String, limit: Int): [Log!]!
@@ -277,12 +369,20 @@ const typeDefs = gql`
     unbanUser(userId: ID!): User!
     adminResetPassword(input: AdminResetPasswordInput!): Boolean!
     
+    # Workspace mutations
+    createWorkspace(input: CreateWorkspaceInput!): Workspace!
+    updateWorkspace(input: UpdateWorkspaceInput!): Workspace!
+    addWorkspaceMember(input: AddWorkspaceMemberInput!): WorkspaceMember!
+    removeWorkspaceMember(workspaceId: ID!, userId: ID!): Boolean!
+    updateWorkspaceMemberRole(input: UpdateWorkspaceMemberRoleInput!): WorkspaceMember!
+    
     # Project mutations
     createProject(input: CreateProjectInput!): Project!
     updateProject(input: UpdateProjectInput!): Project!
     deleteProject(id: ID!): Boolean!
-    addProjectMember(input: AddProjectMemberInput!): ProjectMember!
+    addProjectMember(input: AddProjectMemberInput!): ProjectMembership!
     removeProjectMember(projectId: ID!, userId: ID!): Boolean!
+    updateProjectMemberRole(input: UpdateProjectMemberRoleInput!): ProjectMembership!
     
     # Board mutations
     createBoard(input: CreateBoardInput!): Board!
@@ -303,10 +403,14 @@ const typeDefs = gql`
     createTaskComment(input: CreateTaskCommentInput!): TaskComment!
     updateTaskComment(id: ID!, content: String!): TaskComment!
     deleteTaskComment(id: ID!): Boolean!
+    
+    # Notification mutations
+    markNotificationAsSeen(input: MarkNotificationAsSeenInput!): Boolean!
   }
 
   # Subscriptions
   type Subscription {
+    taskStatusUpdated(workspaceId: ID!): Task!
     taskCreated(columnId: ID!): Task!
     taskUpdated(taskId: ID!): Task!
     taskDeleted(taskId: ID!): ID!
