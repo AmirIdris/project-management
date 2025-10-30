@@ -1,7 +1,7 @@
 import bcrypt from 'bcrypt';
 import jwt from 'jsonwebtoken';
 import { query } from '../config/database.js';
-import { logger } from '../utils/logger.js';
+import { logger, logUserActivity, logSystemEvent } from '../utils/logger.js';
 
 // Login user
 export const login = async (req, res) => {
@@ -24,15 +24,23 @@ export const login = async (req, res) => {
 
     // Check if user exists
     if (!user) {
+      logSystemEvent('warn', 'Login failed - user not found', {
+        ipAddress: req.ip,
+        action: 'LOGIN_FAILURE',
+        auditLevel: 'security',
+        details: { email, reason: 'User not found' }
+      });
       return res.status(401).json({ message: 'Invalid credentials' });
     }
 
     // Check if user is banned
     if (user.status === 'BANNED') {
-      logger.warn('Banned user attempted to login', { 
+      logSystemEvent('warn', 'Banned user attempted to login', {
         userId: user.id,
-        email: user.email,
-        ipAddress: req.ip
+        ipAddress: req.ip,
+        action: 'LOGIN_FAILURE_BANNED',
+        auditLevel: 'security',
+        details: { email: user.email }
       });
       return res.status(403).json({ message: 'Your account has been banned' });
     }
@@ -40,6 +48,13 @@ export const login = async (req, res) => {
     // Check password
     const isPasswordValid = await bcrypt.compare(password, user.password);
     if (!isPasswordValid) {
+      logSystemEvent('warn', 'Login failed - invalid credentials', {
+        userId: user.id,
+        ipAddress: req.ip,
+        action: 'LOGIN_FAILURE',
+        auditLevel: 'security',
+        details: { email, reason: 'Invalid password' }
+      });
       return res.status(401).json({ message: 'Invalid credentials' });
     }
 
@@ -67,11 +82,11 @@ export const login = async (req, res) => {
     );
 
     // Log successful login
-    logger.info('User logged in successfully', {
+    logUserActivity('info', 'User logged in successfully', {
       userId: user.id,
-      email: user.email,
       ipAddress,
-      category: 'AUTHENTICATION'
+      action: 'LOGIN_SUCCESS',
+      details: { email: user.email, userAgent }
     });
 
     // Set refresh token as HTTP-only cookie
@@ -94,9 +109,10 @@ export const login = async (req, res) => {
       }
     });
   } catch (error) {
-    logger.error('Login error', { 
-      error: error.message,
-      category: 'AUTHENTICATION'
+    logSystemEvent('error', 'Login error', {
+      ipAddress: req.ip,
+      action: 'LOGIN_ERROR',
+      details: { error: error.message, stack: error.stack }
     });
     return res.status(500).json({ message: 'Internal server error' });
   }
@@ -117,14 +133,40 @@ export const logout = async (req, res) => {
       [refreshToken]
     );
 
+    // Get user ID from token if possible for logging
+    let userId = null;
+    try {
+      const decoded = jwt.verify(refreshToken, process.env.REFRESH_TOKEN_SECRET);
+      userId = decoded.userId;
+    } catch (e) {
+      // Token invalid, can't get userId
+    }
+
+    // Log logout
+    if (userId) {
+      logUserActivity('info', 'User logged out', {
+        userId,
+        ipAddress: req.ip,
+        action: 'LOGOUT',
+        details: {}
+      });
+      logUserActivity('info', 'Device refresh token revoked', {
+        userId,
+        ipAddress: req.ip,
+        action: 'DEVICE_REVOKED',
+        details: {}
+      });
+    }
+
     // Clear cookie
     res.clearCookie('refreshToken');
 
     return res.status(200).json({ message: 'Logged out successfully' });
   } catch (error) {
-    logger.error('Logout error', { 
-      error: error.message,
-      category: 'AUTHENTICATION'
+    logSystemEvent('error', 'Logout error', {
+      ipAddress: req.ip,
+      action: 'LOGOUT_ERROR',
+      details: { error: error.message }
     });
     return res.status(500).json({ message: 'Internal server error' });
   }
@@ -166,10 +208,10 @@ export const refreshToken = async (req, res) => {
 
     // Check if user is banned
     if (user.status === 'BANNED') {
-      logger.warn('Banned user attempted to refresh token', { 
+      logSystemEvent('warn', 'Banned user attempted to refresh token', {
         userId: user.id,
-        email: user.email,
-        category: 'AUTHENTICATION'
+        action: 'TOKEN_REFRESH_FAILURE_BANNED',
+        details: { email: user.email }
       });
       return res.status(403).json({ message: 'Your account has been banned' });
     }
@@ -187,9 +229,9 @@ export const refreshToken = async (req, res) => {
       return res.status(401).json({ message: 'Invalid or expired refresh token' });
     }
 
-    logger.error('Token refresh error', { 
-      error: error.message,
-      category: 'AUTHENTICATION'
+    logSystemEvent('error', 'Token refresh error', {
+      action: 'TOKEN_REFRESH_ERROR',
+      details: { error: error.message, errorName: error.name }
     });
     return res.status(500).json({ message: 'Internal server error' });
   }
